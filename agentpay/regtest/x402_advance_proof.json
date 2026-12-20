@@ -1,0 +1,78 @@
+{
+  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "attempted_at": "2026-12-20T05:19:59Z",
+  "balance_after_faucet_micro": "250000",
+  "balance_after_settle_micro": "240000",
+  "balance_before_micro": "0",
+  "chain_id": 84532,
+  "facilitator": "https://x402.org/facilitator",
+  "faucet_attempts": [
+    {
+      "body": "{\"funding_status\":\"confirmed\",\"transaction_hash\":\"0x6310c4f59a0fa2fdd5a332d578672ce4a0adc8393fba429a541cd17a7fcfdb9f\",\"amount_usd_micros\":250000,\"token\":\"USDC\",\"network\":\"base-sepolia\"}",
+      "endpoint": "https://api.run402.com/faucet/v1",
+      "faucet": "run402",
+      "requires": "public address only, no account, no captcha, no credential",
+      "status": 200
+    },
+    {
+      "endpoint": "https://faucet.circle.com",
+      "faucet": "circle",
+      "outcome": "not attempted, captcha gate cannot be passed programmatically and must not be bypassed",
+      "requires": "reCAPTCHA in a browser, no account"
+    },
+    {
+      "endpoint": "https://portal.cdp.coinbase.com",
+      "faucet": "coinbase developer platform",
+      "outcome": "not attempted, credential gate",
+      "requires": "developer account and API key credential"
+    },
+    {
+      "endpoint": "https://agent402.tools/api/testnet-fund",
+      "faucet": "agent402 testnet fund",
+      "outcome": "not attempted, payment gate and real funds are out of scope",
+      "requires": "paid x402 call in real USDC"
+    },
+    {
+      "endpoint": "https://docs.lumina-org.com/agents/get-test-usdc",
+      "faucet": "lumina sandbox",
+      "outcome": "not usable, it mints a mock token at a different contract, not the canonical testnet USDC the facilitator settles",
+      "requires": "public address only"
+    }
+  ],
+  "funded": true,
+  "gate": "closed, testnet settlement completed through the public facilitator",
+  "network": "base-sepolia testnet only",
+  "pay_to": "0xbbcef8974981bf62d615698077c84644892608f9",
+  "payer_address": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
+  "protocol": "x402",
+  "recovered_signer": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
+  "settle_network": "base-sepolia",
+  "settle_payer": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
+  "settle_success": true,
+  "settle_transaction": "0xa985fe9a23593bd72cd6060c9e88cc9dbb645e0ca0a2d34aeb7142f43b346081",
+  "settled": true,
+  "signature_sha256": "7dac8e36ed70e426af6ecb0f1faddb8d1caf6191972efb231be6d489532ca280",
+  "signature_valid_locally": true,
+  "supported_kinds": [
+    "v2 exact eip155:84532",
+    "v2 upto eip155:84532",
+    "v2 batch-settlement eip155:84532",
+    "v2 exact solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+    "v2 exact algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe",
+    "v2 exact aptos:2",
+    "v2 exact stellar:testnet",
+    "v2 exact hedera:testnet",
+    "v2 exact xrpl:1",
+    "v1 exact base-sepolia",
+    "v1 exact solana-devnet"
+  ],
+  "value_micro": "10000",
+  "verify_invalid_message": "",
+  "verify_invalid_reason": "",
+  "verify_is_valid": true,
+  "verify_payer": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
+  "verify_v2_invalid_message": "",
+  "verify_v2_invalid_reason": "",
+  "verify_v2_is_valid": true,
+  "verify_v2_payer": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532"
+}

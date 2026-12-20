@@ -37,6 +37,7 @@ type Payer interface {
 }
 
 type Adapter struct {
+	pending       *adapter.PendingStore[ChallengeParams]
 	Pay           Payer
 	Methods       map[string]bool // methods this agent can pay, empty means all
 	SatsPerUnit   int64           // sats per whole currency unit
@@ -48,7 +49,12 @@ type Adapter struct {
 
 func (a *Adapter) Rail() string { return "mpp" }
 
-var pendingStore = map[string]ChallengeParams{}
+func (a *Adapter) store() *adapter.PendingStore[ChallengeParams] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[ChallengeParams](0, 0, a.Now)
+	}
+	return a.pending
+}
 
 // ParseChallenge reads: Payment id="...", method="...", intent="charge",
 // amount="...", currency="...", recipient="..."
@@ -124,17 +130,22 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 		ChallengeRef:   quote.ChallengeHash(raw),
 		MaxPayableSats: maxPayable,
 	}
-	pendingStore[q.ChallengeRef] = ch
+	if err := a.store().Put(q.ChallengeRef, ch); err != nil {
+		return nil, err
+	}
 	return []quote.Quote{q}, nil
 }
 
 func (a *Adapter) toSats(smallest int64) int64 {
-	if a.SatsPerUnit <= 0 {
+	if a.SatsPerUnit <= 0 || a.Decimals < 0 || a.Decimals > 18 {
 		return 0
 	}
 	div := int64(1)
 	for i := 0; i < a.Decimals; i++ {
 		div *= 10
+	}
+	if smallest > (1<<62)/a.SatsPerUnit {
+		return 0
 	}
 	sats := smallest * a.SatsPerUnit / div
 	if sats == 0 && smallest > 0 {
@@ -144,7 +155,7 @@ func (a *Adapter) toSats(smallest int64) int64 {
 }
 
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	ch, ok := pendingStore[q.ChallengeRef]
+	ch, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("mpp challenge not found, parse first")
 	}

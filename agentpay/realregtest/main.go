@@ -43,7 +43,9 @@ import (
 	"github.com/novamailinc/bitcoinagents/agentpay/fee"
 	"github.com/novamailinc/bitcoinagents/agentpay/policy"
 	"github.com/novamailinc/bitcoinagents/agentpay/quote"
+	"github.com/novamailinc/bitcoinagents/agentpay/receipt"
 	"github.com/novamailinc/bitcoinagents/agentpay/router"
+	"github.com/novamailinc/bitcoinagents/agentpay/store"
 )
 
 // --- LND REST client ---
@@ -419,14 +421,26 @@ func main() {
 	defer server.Close()
 
 	resource := quote.Resource{Merchant: "regtest-merchant", URL: server.URL + "/paid", Method: "GET"}
-	engine := policy.NewEngine([]policy.Budget{
+	// Persistent store plus signed receipts: the same stack agentpayd
+	// runs, exercised here against the real channel.
+	storeDir, err := os.MkdirTemp("", "bitcoinagents-regtest-store")
+	must(err)
+	defer os.RemoveAll(storeDir)
+	st, err := store.Open(storeDir+"/state.json", []policy.Budget{
 		{Scope: "global", LimitSats: 1000000},
 		{Scope: "agent-phoenix", LimitSats: 100000},
 	})
-	ledger := fee.NewLedger()
+	must(err)
+	defer st.Close()
+	engine := st
+	ledger := st
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	must(err)
 	r := &router.Router{
 		Policy: engine, Fees: fee.DefaultSchedule(), Ledger: ledger,
 		AgentID: "agent-phoenix", Scopes: []string{"global", "agent-phoenix"},
+		IssueID: st.IssueReceiptID, SignerKey: signerKey,
+		OnSignedReceipt: st.RecordReceipt,
 	}
 
 	decode := alice.decodePayReq
@@ -703,7 +717,11 @@ func main() {
 	must(err)
 	_, bobRemoteAfter, err := bob.channelBalances()
 	must(err)
-	treasury, operator, pending := ledger.Pending()
+	treasury, operator, pending := ledger.PendingFees()
+	signedReceipts := st.Receipts()
+	for _, signed := range signedReceipts {
+		must(signed.Verify())
+	}
 
 	proof := map[string]any{
 		"network":                "bitcoin regtest, two real LND nodes, one real channel",
@@ -719,8 +737,11 @@ func main() {
 		"fee_pending": map[string]any{
 			"treasury_sats": treasury, "operator_sats": operator, "entries": pending,
 		},
-		"fee_entries":       ledger.Entries(),
+		"fee_entries":       ledger.FeeEntries(),
 		"budget_spent_sats": engine.Spent("agent-phoenix"),
+		"signed_receipts":   len(signedReceipts),
+		"receipt_signer":    receipt.KeyIDFor(signerKey.Public().(ed25519.PublicKey)),
+		"store_persistent":  true,
 		"generated_at":      time.Now().UTC().Format(time.RFC3339),
 	}
 	out := os.Getenv("PROOF_OUT")

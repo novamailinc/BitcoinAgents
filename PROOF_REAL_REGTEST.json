@@ -21,8 +21,8 @@
     "total_received_sats": 7000,
     "regtest_height_final": 113
   },
-  "payer_pubkey": "02af79ba656ce90ddc6802fd3da43d8eb0452eff201cfa6cc8de10e21434fb3d18",
-  "merchant_pubkey": "038b40152e5f1e43bc5bb586e09a245cb7945c2da39cf6635edc57dbc981b8a33c",
+  "payer_pubkey": "030a178fa94d0c1ec5e6aeb2bbfabae44a10034a6312569b4833556e21a7054b54",
+  "merchant_pubkey": "02fc182bc5a87279f79b8ef94cf9770835bb839371e504611caec831bbadd4bcec",
   "protocols": [
     {
       "protocol": "bolt11",
@@ -30,8 +30,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "705030bbe5efdba628377ddfffdd4399a86caf68f551c3bca937d6df045cde18",
-      "receipt_id": "rcpt-1-45135d642ba2",
+      "payment_hash": "4b13ca10f34477d798a6a311a42032d77552ce74105acc523c7b7206a2026b53",
+      "receipt_id": "rcpt-1-1752dc2c2c37",
       "delivery_status": "delivered",
       "detail": "Merchant node invoice paid by payer node over the real channel through the bolt adapter.",
       "extra": {
@@ -48,8 +48,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "db2a860ba3b520bdee1838dd0d9d4f541bcab48463431a413f6fd514d660af99",
-      "receipt_id": "rcpt-2-9df8c3b12dd5",
+      "payment_hash": "2d4d6a2135808fb42fe310cc989d5185b0b4efb82bcef588b21e5320734ddee0",
+      "receipt_id": "rcpt-2-ca974782f6f2",
       "delivery_status": "delivered",
       "detail": "402 challenge invoice paid over the real channel, preimage verified by adapter and by merchant on retry, resource delivered.",
       "extra": {
@@ -66,8 +66,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "9337527cc3c013fbadf54946571f80a61d04eb0289aa8cd5f972e4f9d09108fb",
-      "receipt_id": "rcpt-3-8865b7b98d3b",
+      "payment_hash": "b6accaa607761090a6926e74698c046f4b3f00a97561a5ec1bcc9173742e4e4d",
+      "receipt_id": "rcpt-3-d88ab249274a",
       "delivery_status": "delivered",
       "detail": "payRequest resolved, callback invoice amount verified against quote, paid over the real channel.",
       "extra": {
@@ -84,8 +84,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "62330d1ecca0f211b5ed0c48712ffe600b27d3b56df44ba838d69dec48b13809",
-      "receipt_id": "rcpt-4-70acd6c45814",
+      "payment_hash": "1302b854432e15ee517f61ebe1c9f06024456668b9c34db9a52844b9f45b6eb4",
+      "receipt_id": "rcpt-4-1aea1ee4a8e4",
       "delivery_status": "delivered",
       "detail": "Token bundle bought over real L402 settlement on the channel, allowance recorded.",
       "extra": {
@@ -103,8 +103,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "84cc5ba44fbc128e33c9c4ad5cfbffdde654df795c930fcc64d09ddc488c10f8",
-      "receipt_id": "rcpt-5-697aeda457a3",
+      "payment_hash": "723ee0ee97c2396475b70a39aef4af97d3ab9f1e76c3b0534a4a087d8caee890",
+      "receipt_id": "rcpt-5-1474e65b1def",
       "delivery_status": "delivered",
       "detail": "Signed mandate verified, ceiling checked against true total, payment delegated to L402 and settled over the real channel.",
       "extra": {
@@ -121,8 +121,8 @@
       "price_sats": 1000,
       "protocol_fee_sats": 10,
       "true_total_sats": 1010,
-      "payment_hash": "05af3e61009a39a2c0e68ede1b8fcfa1cdcb5623f9a3ea42ca49d088e4d69a5a",
-      "receipt_id": "rcpt-6-88827aa9b5e0",
+      "payment_hash": "9a5ce9580ff706382246801278d957e8a5c24ba814c3a742af6201f88291cf42",
+      "receipt_id": "rcpt-6-90a599dcf86b",
       "delivery_status": "delivered",
       "detail": "MPP charge challenge fulfilled by paying a merchant invoice over the real channel, merchant verified the preimage credential.",
       "extra": {
@@ -146,29 +146,34 @@
         "route_fee_msat": 0,
         "route_total_msat": 1000000
       },
-      "payment_hash": "69ad77d3ffeb696f608c02e5c493b1a251b8a066875b5110590739bc31bd5566",
+      "payment_hash": "557c92bc3232a0fdd6f2c8f22007e9649d94d46216ac4edb093c9eb599da5451",
       "protocol_fee_sats": 10,
       "true_total_sats": 1010
     },
     {
       "protocol": "x402",
-      "status": "testnet signed, settlement blocked at funds gate",
-      "detail": "A real exact scheme authorization for Base Sepolia testnet USDC was signed with an ephemeral key and the signer was recovered from the signature locally, matching the payer address. The public facilitator supported list answered live with status 200 and lists exact on base sepolia. The facilitator verify post was blocked by this session egress policy, and settlement needs testnet USDC in the payer wallet from a faucet. No settlement is claimed.",
+      "status": "testnet settled through public facilitator",
+      "detail": "A real exact scheme authorization for Base Sepolia testnet USDC was signed with an ephemeral key through the production signer, the signer was recovered from the signature matching the payer address, the public facilitator verified it valid, a programmatic faucet funded the ephemeral wallet with 250000 micro USDC, and the facilitator settled 10000 micro USDC on chain. Balance after settlement was 240000 micro USDC. Testnet only, no real funds.",
       "extra": {
         "facilitator": "https://x402.org/facilitator",
-        "network": "base-sepolia testnet",
-        "payer_address": "0x22e525d2442b2ae5701aa477fc7976582f35edc9",
-        "recovered_signer": "0x22e525d2442b2ae5701aa477fc7976582f35edc9",
+        "network": "base-sepolia testnet only",
+        "payer_address": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
+        "recovered_signer": "0x4ed9a8e89e1fe4c5a40184b358051771a0b82532",
         "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
         "value_micro_usdc": "10000",
-        "supported_status": 200,
-        "verify_error": "Post \"https://x402.org/facilitator/verify\": EOF"
+        "faucet_transaction": "{\"funding_status\":\"confirmed\",\"transaction_hash\":\"0x6310c4f59a0fa2fdd5a332d578672ce4a0adc8393fba429a541cd17a7fcfdb9f\",\"amount_usd_micros\":250000,\"token\":\"USDC\",\"network\":\"base-sepolia\"}",
+        "balance_after_faucet_micro": "250000",
+        "balance_after_settle_micro": "240000",
+        "verify_is_valid": true,
+        "verify_v2_is_valid": true,
+        "settle_transaction": "0xa985fe9a23593bd72cd6060c9e88cc9dbb645e0ca0a2d34aeb7142f43b346081",
+        "settle_success": true
       }
     },
     {
       "protocol": "acp",
-      "status": "local only, blocked at merchant account gate",
-      "detail": "ACP checkout completion needs a merchant account and a scoped delegated payment token from the payment provider. No public sandbox usable without that account and credential was available to this run, so ACP stays proven only in the earlier local router harness. No real checkout is claimed.",
+      "status": "local merchant double proven, live blocked at merchant account gate",
+      "detail": "ACP clients are credential ready: scoped delegated token minting bound to merchant and amount, single use, checkout completion over https with an idempotency key, exact error mapping, and a local merchant double end to end suite covering wrong merchant, wrong amount, expired token, replayed token, merchant errors, timeout as outcome unknown, and malformed answers. Live ACP needs a merchant account and a delegated payment token credential, and the official protocol offers no public sandbox. No live checkout is claimed.",
       "extra": {}
     }
   ],
@@ -212,79 +217,83 @@
   },
   "fee_entries_router": [
     {
-      "receipt_id": "rcpt-1-45135d642ba2",
-      "quote_hash": "45135d642ba2017a12388acff38d7fbad623a478b8483a49d18529bea370c78b",
+      "receipt_id": "rcpt-1-1752dc2c2c37",
+      "quote_hash": "1752dc2c2c37434e5d18c30a3276872e27658d450deb507bbfcaf8417878b5d5",
       "rail": "bolt",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:34.436132783Z",
+      "created_at": "2026-12-20T05:21:51.623693052Z",
       "settled": false
     },
     {
-      "receipt_id": "rcpt-2-9df8c3b12dd5",
-      "quote_hash": "9df8c3b12dd5fc1b24c4ca7344f2a195895673e93222b341254d9e6dcf876792",
+      "receipt_id": "rcpt-2-ca974782f6f2",
+      "quote_hash": "ca974782f6f2c39a3807c138768fa95c14c6933eaadd7163a9ba628e420e4eed",
       "rail": "l402",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:36.24143492Z",
+      "created_at": "2026-12-20T05:21:53.359984773Z",
       "settled": false
     },
     {
-      "receipt_id": "rcpt-3-8865b7b98d3b",
-      "quote_hash": "8865b7b98d3b4cc0fea88750e48ab1bb24f6dc71a3b9da5fb1a74ddc79387eda",
+      "receipt_id": "rcpt-3-d88ab249274a",
+      "quote_hash": "d88ab249274aa45568bdd08a783184c93ac0bcf9fd7e260737213eb537e6671d",
       "rail": "lnurl",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:38.140866607Z",
+      "created_at": "2026-12-20T05:21:55.125714803Z",
       "settled": false
     },
     {
-      "receipt_id": "rcpt-4-70acd6c45814",
-      "quote_hash": "70acd6c4581435187f0a95a77f5d3f77f5302195e7718a7655af4b992d5395cb",
+      "receipt_id": "rcpt-4-1aea1ee4a8e4",
+      "quote_hash": "1aea1ee4a8e45b598ee7e89fbfb811603285bec1854049f76fb4a5da3a86db57",
       "rail": "pi402",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:39.939038253Z",
+      "created_at": "2026-12-20T05:21:56.605971087Z",
       "settled": false
     },
     {
-      "receipt_id": "rcpt-5-697aeda457a3",
-      "quote_hash": "697aeda457a3f1e8d32ad8e4576b54b2e9c7df987d7dd37933877ffcab3342e2",
+      "receipt_id": "rcpt-5-1474e65b1def",
+      "quote_hash": "1474e65b1defa41daf5375a06349e516b767e40b124c3204056ecbaa520fc2d5",
       "rail": "ap2",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:41.730375573Z",
+      "created_at": "2026-12-20T05:21:58.320814824Z",
       "settled": false
     },
     {
-      "receipt_id": "rcpt-6-88827aa9b5e0",
-      "quote_hash": "88827aa9b5e0885aa04a86f90101c884e143db7fdb20cb5725cb192e639a9bd6",
+      "receipt_id": "rcpt-6-90a599dcf86b",
+      "quote_hash": "90a599dcf86b406a9e80b9a372c27021aafbbfc4c70d066e9b52b8dfaff7d4b2",
       "rail": "mpp",
       "price_sats": 1000,
       "fee_sats": 10,
       "treasury_sats": 5,
       "operator_sats": 5,
-      "created_at": "2026-12-19T19:03:43.759217547Z",
+      "created_at": "2026-12-20T05:22:00.147275306Z",
       "settled": false
     }
   ],
   "budget_spent_sats": 6060,
+  "signed_receipts": 6,
+  "receipt_signer": "3881e63e99de30e2389bdbd9282fe1497581b588b0c9fe36eaa8f09625bedaa8",
+  "store_persistent": true,
   "honest_limits": [
     "Seven Lightning based protocols settled over the real regtest channel: bolt11, l402, lnurl, pi402, ap2, mpp and bolt12. Each price was 1000 sats. The merchant node reported every router invoice settled at 1000 sats, and channel balances moved by exactly 7000 sats in total.",
     "The protocol fee is accrued in the ledger and disclosed in each quote before payment. It is not itself paid over the channel in this run. Six router payments accrued 60 sats, split 30 treasury and 30 operator. The bolt12 payment ran through the external payer outside the router, so its 10 sat fee is stated in the matrix and not in the router ledger.",
-    "x402 did not settle. The signed testnet authorization and the live facilitator supported list are real. Facilitator verify was blocked by session egress policy and settlement needs faucet testnet USDC.",
-    "ACP did not run against a real merchant. It needs a merchant account and delegated token credential.",
-    "Regtest only. No mainnet, no real funds, no secrets in this record."
+    "x402 settled on Base Sepolia testnet through the public facilitator after a programmatic faucet funded the ephemeral payer wallet. Testnet USDC only, no real funds.",
+    "ACP did not run against a real merchant. Clients are credential ready and proven against a local merchant double. Live ACP needs a merchant account and delegated token credential.",
+    "Router payments ran through the persistent store with signed receipts. Six signed receipts verified in the harness and persisted before the proof was written.",
+    "Regtest and testnet only. No mainnet, no real funds, no secrets in this record."
   ],
-  "generated_at": "2026-12-19T19:03:47Z"
+  "generated_at": "2026-12-20T05:22:03Z"
 }

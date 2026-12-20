@@ -1,16 +1,18 @@
-// Command x402testnet builds a real x402 exact scheme payment payload
-// for Base Sepolia testnet USDC: an ephemeral key signs an EIP 3009
-// transferWithAuthorization under EIP 712, exactly as a paying agent
-// would, then asks the public facilitator to verify it. Settlement needs
-// testnet USDC in the ephemeral wallet, which only a faucet can grant,
-// so this harness proves everything up to that gate and records the
-// facilitator answer verbatim. The ephemeral key is generated in memory,
-// used once, and never written anywhere.
+// Command x402testnet runs the live x402 gate on Base Sepolia testnet
+// only. An ephemeral key is generated in memory, signs a real EIP 3009
+// transfer authorization under EIP 712 through the production signer,
+// and the production facilitator client asks the public facilitator to
+// verify it. Before that the harness tries a programmatic testnet USDC
+// faucet that needs no account, no captcha and no credential. When the
+// faucet funds the ephemeral wallet, the harness also settles through
+// the facilitator and records the transaction. When no such faucet
+// works, the exact gate evidence is recorded instead. The ephemeral key
+// is never written anywhere and no signature is recorded, only its hash.
 package main
 
 import (
 	"bytes"
-	"crypto/hmac"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,291 +22,363 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
-	"golang.org/x/crypto/sha3"
+	"github.com/novamailinc/bitcoinagents/agentpay/adapter/x402"
 )
 
-// secp256k1 parameters.
-var (
-	curveP, _     = new(big.Int).SetString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", 16)
-	curveN, _     = new(big.Int).SetString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16)
-	generatorX, _ = new(big.Int).SetString("79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798", 16)
-	generatorY, _ = new(big.Int).SetString("483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8", 16)
+const (
+	facilitatorBase = "https://x402.org/facilitator"
+	usdcAddress     = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+	rpcPrimary      = "https://sepolia.base.org"
+	rpcFallback     = "https://base-sepolia-rpc.publicnode.com"
+	run402Faucet    = "https://api.run402.com/faucet/v1"
+	paymentValue    = "10000" // 0.01 testnet USDC, 6 decimals
 )
 
-type point struct{ x, y *big.Int }
-
-func addPoints(a, b point) point {
-	if a.x == nil {
-		return b
+func boundedBody(resp *http.Response, limit int64) string {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	_ = resp.Body.Close()
+	if int64(len(raw)) > limit {
+		return string(raw[:limit]) + " [truncated]"
 	}
-	if b.x == nil {
-		return a
-	}
-	var slope *big.Int
-	if a.x.Cmp(b.x) == 0 && a.y.Cmp(b.y) == 0 {
-		// slope = 3x^2 / 2y
-		num := new(big.Int).Mul(a.x, a.x)
-		num.Mul(num, big.NewInt(3))
-		den := new(big.Int).Mul(a.y, big.NewInt(2))
-		slope = new(big.Int).Mul(num, new(big.Int).ModInverse(den, curveP))
-	} else {
-		num := new(big.Int).Sub(b.y, a.y)
-		den := new(big.Int).Sub(b.x, a.x)
-		slope = new(big.Int).Mul(num, new(big.Int).ModInverse(den, curveP))
-	}
-	slope.Mod(slope, curveP)
-	x := new(big.Int).Mul(slope, slope)
-	x.Sub(x, a.x).Sub(x, b.x).Mod(x, curveP)
-	y := new(big.Int).Sub(a.x, x)
-	y.Mul(slope, y).Sub(y, a.y).Mod(y, curveP)
-	return point{x, y}
+	return string(raw)
 }
 
-func scalarMul(k *big.Int, p point) point {
-	result := point{nil, nil}
-	addend := p
-	for i := 0; i < k.BitLen(); i++ {
-		if k.Bit(i) == 1 {
-			result = addPoints(result, addend)
-		}
-		addend = addPoints(addend, addend)
+// usdcBalance reads the testnet USDC balance through the public Base
+// Sepolia RPC. It returns nil when the read fails, with the reason.
+func usdcBalanceOnce(ctx context.Context, address string) (*big.Int, string) {
+	selector := "70a08231" // balanceOf(address)
+	padded := strings.Repeat("0", 24) + strings.TrimPrefix(strings.ToLower(address), "0x")
+	requestBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "eth_call",
+		"params": []any{
+			map[string]any{"to": usdcAddress, "data": "0x" + selector + padded},
+			"latest",
+		},
+	})
+	attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	endpoint := rpcPrimary
+	if override, ok := ctx.Value(rpcEndpointKey{}).(string); ok && override != "" {
+		endpoint = override
 	}
-	return result
-}
-
-func keccak(data ...[]byte) []byte {
-	h := sha3.NewLegacyKeccak256()
-	for _, d := range data {
-		h.Write(d)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
+	if err != nil {
+		return nil, err.Error()
 	}
-	return h.Sum(nil)
-}
-
-func addressFromPub(pub point) string {
-	raw := append(pad32(pub.x), pad32(pub.y)...)
-	sum := keccak(raw)
-	return "0x" + hex.EncodeToString(sum[12:])
-}
-
-func pad32(v *big.Int) []byte {
-	b := v.Bytes()
-	out := make([]byte, 32)
-	copy(out[32-len(b):], b)
-	return out
-}
-
-func padAddress(addr string) []byte {
-	raw, _ := hex.DecodeString(addr[2:])
-	out := make([]byte, 32)
-	copy(out[12:], raw)
-	return out
-}
-
-// signDigest signs a 32 byte digest with RFC 6979 deterministic nonce and
-// returns r, s, v with low s normalization.
-func signDigest(priv *big.Int, digest []byte) (r, s *big.Int, v int) {
-	z := new(big.Int).SetBytes(digest)
-	// RFC 6979 with HMAC SHA256.
-	bx := append(pad32(priv), pad32(new(big.Int).Mod(z, curveN))...)
-	vv := bytes.Repeat([]byte{0x01}, 32)
-	kk := bytes.Repeat([]byte{0x00}, 32)
-	mac := func(key []byte, parts ...[]byte) []byte {
-		m := hmac.New(sha256.New, key)
-		for _, p := range parts {
-			m.Write(p)
-		}
-		return m.Sum(nil)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err.Error()
 	}
-	kk = mac(kk, vv, []byte{0x00}, bx)
-	vv = mac(kk, vv)
-	kk = mac(kk, vv, []byte{0x01}, bx)
-	vv = mac(kk, vv)
-	for {
-		vv = mac(kk, vv)
-		k := new(big.Int).SetBytes(vv)
-		if k.Sign() > 0 && k.Cmp(curveN) < 0 {
-			rPoint := scalarMul(k, point{generatorX, generatorY})
-			r = new(big.Int).Mod(rPoint.x, curveN)
-			if r.Sign() != 0 {
-				kInv := new(big.Int).ModInverse(k, curveN)
-				s = new(big.Int).Mul(r, priv)
-				s.Add(s, z).Mul(s, kInv).Mod(s, curveN)
-				if s.Sign() != 0 {
-					v = int(rPoint.y.Bit(0)) + 27
-					halfN := new(big.Int).Div(curveN, big.NewInt(2))
-					if s.Cmp(halfN) > 0 {
-						s.Sub(curveN, s)
-						v ^= 1
-					}
-					return r, s, v
-				}
-			}
-		}
-		kk = mac(kk, vv, []byte{0x00})
-		vv = mac(kk, vv)
+	body := boundedBody(resp, 8192)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Sprintf("rpc status %d: %s", resp.StatusCode, body)
 	}
+	var decoded struct {
+		Result string `json:"result"`
+		Error  any    `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return nil, "rpc answer malformed: " + body
+	}
+	if decoded.Error != nil || decoded.Result == "" {
+		return nil, "rpc answer carried no result: " + body
+	}
+	balance, ok := new(big.Int).SetString(strings.TrimPrefix(decoded.Result, "0x"), 16)
+	if !ok {
+		return nil, "rpc balance not hex: " + decoded.Result
+	}
+	return balance, ""
+}
+
+// usdcBalance tries the primary public RPC, then a fallback, each with
+// its own bound so a dead endpoint cannot stall the run.
+func usdcBalance(ctx context.Context, address string) (*big.Int, string) {
+	balance, problem := usdcBalanceOnce(ctx, address)
+	if balance != nil {
+		return balance, ""
+	}
+	// Swap the endpoint by retrying through the fallback address.
+	fallbackCtx := context.WithValue(ctx, rpcEndpointKey{}, rpcFallback)
+	balance, fallbackProblem := usdcBalanceOnce(fallbackCtx, address)
+	if balance != nil {
+		return balance, ""
+	}
+	return nil, problem + "; fallback: " + fallbackProblem
+}
+
+type rpcEndpointKey struct{}
+
+// tryRun402Faucet asks the one programmatic faucet found that needs no
+// account, captcha or credential for canonical Base Sepolia testnet
+// USDC. It sends only the public payer address.
+func tryRun402Faucet(ctx context.Context, address string) map[string]any {
+	attempt := map[string]any{
+		"faucet":   "run402",
+		"endpoint": run402Faucet,
+		"requires": "public address only, no account, no captcha, no credential",
+	}
+	requestBody, _ := json.Marshal(map[string]any{"address": address})
+	attemptCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, run402Faucet, bytes.NewReader(requestBody))
+	if err != nil {
+		attempt["error"] = err.Error()
+		return attempt
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		attempt["error"] = err.Error()
+		return attempt
+	}
+	attempt["status"] = resp.StatusCode
+	attempt["body"] = boundedBody(resp, 4096)
+	return attempt
 }
 
 func main() {
-	// Ephemeral payer key, memory only.
-	privBytes := make([]byte, 32)
-	if _, err := rand.Read(privBytes); err != nil {
+	ctx := context.Background()
+	result := map[string]any{
+		"protocol":     "x402",
+		"network":      "base-sepolia testnet only",
+		"chain_id":     84532,
+		"facilitator":  facilitatorBase,
+		"asset":        usdcAddress,
+		"value_micro":  paymentValue,
+		"attempted_at": time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// Ephemeral payer key, memory only, zeroed before exit.
+	keyBytes := make([]byte, 32)
+	if _, err := rand.Read(keyBytes); err != nil {
 		panic(err)
 	}
-	priv := new(big.Int).SetBytes(privBytes)
-	priv.Mod(priv, new(big.Int).Sub(curveN, big.NewInt(1))).Add(priv, big.NewInt(1))
-	pub := scalarMul(priv, point{generatorX, generatorY})
-	from := addressFromPub(pub)
-	// Merchant receive address for the test: a fixed burn style address
-	// derived from a label, no one controls it, nothing can settle to a
-	// real party by accident.
-	merchantSum := keccak([]byte("bitcoin agents x402 testnet merchant"))
-	to := "0x" + hex.EncodeToString(merchantSum[12:])
-	usdc := "0x036CbD53842c5426634e7929541eC2318f3dCF7e" // Base Sepolia USDC
-	chainID := big.NewInt(84532)
-	value := big.NewInt(10000) // 0.01 USDC, 6 decimals
-	now := time.Now().Unix()
-	validAfter := big.NewInt(now - 60)
-	validBefore := big.NewInt(now + 3600)
-	nonceBytes := make([]byte, 32)
-	_, _ = rand.Read(nonceBytes)
-
-	// EIP 712 domain for the token. Name and version are the values the
-	// facilitator expects in the requirement extra field.
-	domainTypeHash := keccak([]byte(
-		"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"))
-	domainSeparator := keccak(
-		domainTypeHash,
-		keccak([]byte("USDC")),
-		keccak([]byte("2")),
-		pad32(chainID),
-		padAddress(usdc),
-	)
-	transferTypeHash := keccak([]byte(
-		"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"))
-	structHash := keccak(
-		transferTypeHash,
-		padAddress(from),
-		padAddress(to),
-		pad32(value),
-		pad32(validAfter),
-		pad32(validBefore),
-		nonceBytes,
-	)
-	digest := keccak([]byte{0x19, 0x01}, domainSeparator, structHash)
-	r, s, v := signDigest(priv, digest)
-	signature := "0x" + hex.EncodeToString(
-		append(append(pad32(r), pad32(s)...), byte(v)))
-
-	requirements := map[string]any{
-		"scheme":            "exact",
-		"network":           "base-sepolia",
-		"maxAmountRequired": value.String(),
-		"resource":          "https://example.invalid/bitcoin-agents-paid-resource",
-		"description":       "Bitcoin Agents x402 testnet proof",
-		"mimeType":          "application/json",
-		"payTo":             to,
-		"maxTimeoutSeconds": 3600,
-		"asset":             usdc,
-		"extra":             map[string]any{"name": "USDC", "version": "2"},
+	signer, err := x402.NewEVMSigner(keyBytes)
+	for i := range keyBytes {
+		keyBytes[i] = 0
 	}
-	payload := map[string]any{
-		"x402Version": 1,
-		"scheme":      "exact",
-		"network":     "base-sepolia",
-		"payload": map[string]any{
-			"signature": signature,
-			"authorization": map[string]any{
-				"from":        from,
-				"to":          to,
-				"value":       value.String(),
-				"validAfter":  validAfter.String(),
-				"validBefore": validBefore.String(),
-				"nonce":       "0x" + hex.EncodeToString(nonceBytes),
-			},
+	if err != nil {
+		panic(err)
+	}
+	defer signer.Close()
+	from := signer.Address()
+	result["payer_address"] = from
+
+	// Merchant receive address for the test: derived from a label, no
+	// one controls it, nothing can settle to a real party by accident.
+	merchantSum := sha256.Sum256([]byte("bitcoin agents x402 testnet merchant"))
+	to := "0x" + hex.EncodeToString(merchantSum[12:])
+	result["pay_to"] = to
+
+	facilitator, err := x402.NewHTTPFacilitator(facilitatorBase)
+	if err != nil {
+		panic(err)
+	}
+	// Bounded live attempts: one verify try with a generous single
+	// timeout, because the facilitator checks balance on chain and the
+	// egress path here is slow. No retry loops stall the gate record.
+	facilitator.Timeout = 45 * time.Second
+	facilitator.VerifyRetries = 0
+
+	// Live supported check through the production client.
+	if supported, err := facilitator.Supported(ctx); err != nil {
+		result["supported_error"] = err.Error()
+	} else {
+		kinds := []string{}
+		for _, kind := range supported.Kinds {
+			kinds = append(kinds, fmt.Sprintf("v%d %s %s", kind.X402Version, kind.Scheme, kind.Network))
+		}
+		result["supported_kinds"] = kinds
+	}
+
+	// Balance before any faucet attempt. A fresh ephemeral wallet holds
+	// nothing, and the read proves the RPC path works.
+	if balance, problem := usdcBalance(ctx, from); balance != nil {
+		result["balance_before_micro"] = balance.String()
+	} else {
+		result["balance_before_error"] = problem
+	}
+
+	// Faucet attempts. Only a programmatic faucet with no account, no
+	// captcha and no credential is tried. The others are recorded with
+	// the exact reason they cannot be used from here.
+	faucetAttempts := []map[string]any{tryRun402Faucet(ctx, from)}
+	faucetAttempts = append(faucetAttempts,
+		map[string]any{
+			"faucet":   "circle",
+			"endpoint": "https://faucet.circle.com",
+			"requires": "reCAPTCHA in a browser, no account",
+			"outcome":  "not attempted, captcha gate cannot be passed programmatically and must not be bypassed",
+		},
+		map[string]any{
+			"faucet":   "coinbase developer platform",
+			"endpoint": "https://portal.cdp.coinbase.com",
+			"requires": "developer account and API key credential",
+			"outcome":  "not attempted, credential gate",
+		},
+		map[string]any{
+			"faucet":   "agent402 testnet fund",
+			"endpoint": "https://agent402.tools/api/testnet-fund",
+			"requires": "paid x402 call in real USDC",
+			"outcome":  "not attempted, payment gate and real funds are out of scope",
+		},
+		map[string]any{
+			"faucet":   "lumina sandbox",
+			"endpoint": "https://docs.lumina-org.com/agents/get-test-usdc",
+			"requires": "public address only",
+			"outcome":  "not usable, it mints a mock token at a different contract, not the canonical testnet USDC the facilitator settles",
+		},
+	)
+	result["faucet_attempts"] = faucetAttempts
+
+	// Poll the balance briefly in case the faucet drip lands after its
+	// answer.
+	funded := false
+	need, _ := new(big.Int).SetString(paymentValue, 10)
+	for poll := 0; poll < 12; poll++ {
+		balance, problem := usdcBalance(ctx, from)
+		if balance != nil {
+			result["balance_after_faucet_micro"] = balance.String()
+			if balance.Cmp(need) >= 0 {
+				funded = true
+				break
+			}
+		} else {
+			result["balance_after_faucet_error"] = problem
+		}
+		if poll == 0 {
+			// One immediate read is enough when the faucet answer was
+			// already a refusal, keep polling only after a success
+			// shaped answer.
+			status, _ := faucetAttempts[0]["status"].(int)
+			if status < 200 || status >= 300 {
+				break
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	result["funded"] = funded
+
+	requirement := x402.Requirement{
+		Scheme:            "exact",
+		Network:           "base-sepolia",
+		MaxAmountRequired: paymentValue,
+		Resource:          "https://example.com/bitcoin-agents-paid-resource",
+		Description:       "Bitcoin Agents x402 testnet proof",
+		MimeType:          "application/json",
+		PayTo:             to,
+		MaxTimeoutSeconds: 3600,
+		Asset:             usdcAddress,
+		Extra: map[string]json.RawMessage{
+			"name":    json.RawMessage(`"USDC"`),
+			"version": json.RawMessage(`"2"`),
 		},
 	}
 
-	// Recover the signer from the signature and confirm it is the payer.
-	recovered := recoverAddress(digest, r, s, v)
-	signatureOK := recovered == from
-	if !signatureOK {
-		panic("signature recovery mismatch: " + recovered + " vs " + from)
+	// Sign through the production signer and confirm local recovery.
+	payload, err := signer.SignRequirement(requirement)
+	if err != nil {
+		panic(err)
+	}
+	domain, err := signer.DomainFor(requirement)
+	if err != nil {
+		panic(err)
+	}
+	recovered, err := x402.RecoverAuthorizationSigner(domain, payload.Payload.Authorization, payload.Payload.Signature)
+	if err != nil {
+		panic(err)
+	}
+	signatureSum := sha256.Sum256([]byte(payload.Payload.Signature))
+	result["signature_sha256"] = hex.EncodeToString(signatureSum[:])
+	result["recovered_signer"] = recovered
+	result["signature_valid_locally"] = recovered == from
+	if recovered != from {
+		panic("signature recovery mismatch")
 	}
 
-	result := map[string]any{
-		"protocol":                "x402",
-		"network":                 "base-sepolia testnet",
-		"facilitator":             "https://x402.org/facilitator",
-		"payer_address":           from,
-		"pay_to":                  to,
-		"asset":                   usdc,
-		"value_micro_usdc":        value.String(),
-		"signature_valid_locally": signatureOK,
-		"recovered_signer":        recovered,
-	}
-
-	// Live supported check, read only.
-	if resp, err := http.Get("https://x402.org/facilitator/supported"); err == nil {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		result["supported_status"] = resp.StatusCode
-		result["supported_body"] = string(body)
-	} else {
-		result["supported_error"] = err.Error()
-	}
-
-	// Facilitator verify with the real signed payload.
-	verifyBody, _ := json.Marshal(map[string]any{
-		"x402Version":         1,
-		"paymentPayload":      payload,
-		"paymentRequirements": requirements,
-	})
-	resp, err := http.Post("https://x402.org/facilitator/verify",
-		"application/json", bytes.NewReader(verifyBody))
+	// Live facilitator verify through the production client.
+	verdict, err := facilitator.Verify(ctx, payload, requirement)
 	if err != nil {
 		result["verify_error"] = err.Error()
 	} else {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		result["verify_status"] = resp.StatusCode
-		result["verify_body"] = string(body)
+		result["verify_is_valid"] = verdict.IsValid
+		result["verify_invalid_reason"] = verdict.InvalidReason
+		result["verify_invalid_message"] = verdict.InvalidMessage
+		result["verify_payer"] = verdict.Payer
 	}
-	result["gate"] = "Settlement needs testnet USDC in the payer wallet from a faucet. The signed authorization above is real and complete up to that funds gate."
+
+	// A version 2 shaped payload against the same facilitator, verify
+	// only, proves the CAIP network form parses live as well.
+	requirementV2 := requirement
+	requirementV2.Network = "eip155:84532"
+	requirementV2.Amount = paymentValue
+	requirementV2.MaxAmountRequired = ""
+	if _, verifyFailed := result["verify_error"]; verifyFailed {
+		result["verify_v2_outcome"] = "skipped, version 1 verify already timed out and retries must not stall the gate record"
+	} else if payloadV2, err := signer.SignRequirement(requirementV2); err != nil {
+		result["verify_v2_sign_error"] = err.Error()
+	} else if verdictV2, err := facilitator.Verify(ctx, payloadV2, requirementV2); err != nil {
+		result["verify_v2_error"] = err.Error()
+	} else {
+		result["verify_v2_is_valid"] = verdictV2.IsValid
+		result["verify_v2_invalid_reason"] = verdictV2.InvalidReason
+		result["verify_v2_invalid_message"] = verdictV2.InvalidMessage
+		result["verify_v2_payer"] = verdictV2.Payer
+	}
+
+	// Settlement only when funded and verified. The client sends settle
+	// exactly once and never retries it.
+	settled := false
+	if funded && verdict.IsValid {
+		settlement, err := facilitator.SettlePayload(ctx, payload, requirement)
+		if err != nil {
+			result["settle_error"] = err.Error()
+		} else {
+			settled = true
+			result["settle_success"] = settlement.Success
+			result["settle_transaction"] = settlement.Transaction
+			result["settle_network"] = settlement.Network
+			result["settle_payer"] = settlement.Payer
+		}
+		if balance, problem := usdcBalance(ctx, from); balance != nil {
+			result["balance_after_settle_micro"] = balance.String()
+		} else {
+			result["balance_after_settle_error"] = problem
+		}
+	}
+	result["settled"] = settled
+
+	switch {
+	case settled:
+		result["gate"] = "closed, testnet settlement completed through the public facilitator"
+	case funded && verdict.IsValid:
+		result["gate"] = "funded and verified, settlement did not complete, see settle_error"
+	case funded:
+		result["gate"] = "funded but facilitator verify refused, see verify fields"
+	default:
+		result["gate"] = "settlement needs canonical testnet USDC in the payer wallet. No programmatic faucet without account, captcha or credential funded it in this run, see faucet_attempts. The signed authorization is real and complete up to that funds gate."
+	}
+
 	raw, _ := json.MarshalIndent(result, "", "  ")
-	if out := os.Getenv("X402_PROOF_OUT"); out != "" {
-		_ = os.WriteFile(out, raw, 0644)
+	out := os.Getenv("X402_PROOF_OUT")
+	if out == "" {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			out = filepath.Join(home, "workspace", "bitcoinagents", "regtest", "x402_advance_proof.json")
+		}
+	}
+	if out != "" {
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err == nil {
+			_ = os.WriteFile(out, append(raw, '\n'), 0o644)
+		}
 	}
 	fmt.Println(string(raw))
-}
-
-// recoverAddress recovers the signer address from an ECDSA signature over
-// a digest, the same check the token contract performs on chain.
-func recoverAddress(digest []byte, r, s *big.Int, v int) string {
-	recID := v - 27
-	x := new(big.Int).Set(r)
-	if recID >= 2 {
-		x.Add(x, curveN)
-	}
-	// y^2 = x^3 + 7 mod p, p % 4 == 3 so sqrt is a^((p+1)/4).
-	alpha := new(big.Int).Mul(x, x)
-	alpha.Mul(alpha, x).Add(alpha, big.NewInt(7)).Mod(alpha, curveP)
-	exp := new(big.Int).Add(curveP, big.NewInt(1))
-	exp.Div(exp, big.NewInt(4))
-	y := new(big.Int).Exp(alpha, exp, curveP)
-	if int(y.Bit(0)) != recID%2 {
-		y.Sub(curveP, y)
-	}
-	rPoint := point{x, y}
-	z := new(big.Int).SetBytes(digest)
-	rInv := new(big.Int).ModInverse(r, curveN)
-	// Q = r^-1 (sR - zG)
-	sR := scalarMul(s, rPoint)
-	zG := scalarMul(z, point{generatorX, generatorY})
-	negZG := point{zG.x, new(big.Int).Sub(curveP, zG.y)}
-	diff := addPoints(sR, negZG)
-	q := scalarMul(rInv, diff)
-	return addressFromPub(q)
 }

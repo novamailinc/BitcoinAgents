@@ -30,6 +30,7 @@ type OfferPayer interface {
 }
 
 type Adapter struct {
+	pending       *adapter.PendingStore[pending]
 	DecodeInvoice l402.Decoder
 	PayInvoice    l402.Payer
 	DecodeOffer   OfferDecoder
@@ -50,7 +51,12 @@ type pending struct {
 	payHash string
 }
 
-var pendingStore = map[string]pending{}
+func (a *Adapter) store() *adapter.PendingStore[pending] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[pending](0, 0, a.Now)
+	}
+	return a.pending
+}
 
 // ParseChallenge accepts a bare BOLT11 invoice (lnbc, lntb, lnbcrt) or a
 // BOLT12 offer (lno1) as the challenge string.
@@ -88,7 +94,9 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 			ChallengeRef:   quote.ChallengeHash(raw),
 			MaxPayableSats: info.AmountSats + routing + info.AmountSats/10 + 1000,
 		}
-		pendingStore[q.ChallengeRef] = pending{kind: "bolt11", raw: raw, amount: info.AmountSats, payHash: info.PaymentHash}
+		if err := a.store().Put(q.ChallengeRef, pending{kind: "bolt11", raw: raw, amount: info.AmountSats, payHash: info.PaymentHash}); err != nil {
+			return nil, err
+		}
 		return []quote.Quote{q}, nil
 	case strings.HasPrefix(raw, "lno1"):
 		if a.DecodeOffer == nil {
@@ -117,14 +125,16 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 			ChallengeRef:   quote.ChallengeHash(raw),
 			MaxPayableSats: amount + routing + amount/10 + 1000,
 		}
-		pendingStore[q.ChallengeRef] = pending{kind: "bolt12", raw: raw, amount: amount}
+		if err := a.store().Put(q.ChallengeRef, pending{kind: "bolt12", raw: raw, amount: amount}); err != nil {
+			return nil, err
+		}
 		return []quote.Quote{q}, nil
 	}
 	return nil, errors.New("not a bolt11 invoice or bolt12 offer")
 }
 
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	p, ok := pendingStore[q.ChallengeRef]
+	p, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("bolt challenge not found, parse first")
 	}
@@ -136,6 +146,9 @@ func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey str
 		preimage, routingFee, err := a.PayInvoice.PayInvoice(ctx, p.raw, q.MaxPayableSats)
 		if err != nil {
 			return adapter.Proof{}, fmt.Errorf("pay bolt11: %w", err)
+		}
+		if err := l402.CheckPreimage(preimage, p.payHash); err != nil {
+			return adapter.Proof{}, err
 		}
 		return adapter.Proof{
 			Rail: "bolt", PaymentRef: p.payHash,
@@ -153,6 +166,9 @@ func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey str
 		}
 		if paymentHash == "" {
 			return adapter.Proof{}, errors.New("bolt12 payment returned no payment hash")
+		}
+		if err := l402.CheckPreimage(preimage, paymentHash); err != nil {
+			return adapter.Proof{}, err
 		}
 		return adapter.Proof{
 			Rail: "bolt", PaymentRef: paymentHash,

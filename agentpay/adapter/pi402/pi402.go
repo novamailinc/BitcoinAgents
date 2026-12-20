@@ -28,7 +28,13 @@ type Offer struct {
 	Seller        string `json:"seller"`
 }
 
+type pending struct {
+	offer Offer
+	inner quote.Quote
+}
+
 type Adapter struct {
+	pending          *adapter.PendingStore[pending]
 	L402             *l402.Adapter
 	PerRequestCapSat int64 // pi402 default ceiling is 1000 sats
 	Now              func() time.Time
@@ -40,7 +46,12 @@ type Adapter struct {
 
 func (a *Adapter) Rail() string { return "pi402" }
 
-var pendingStore = map[string]Offer{}
+func (a *Adapter) store() *adapter.PendingStore[pending] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[pending](0, 0, a.Now)
+	}
+	return a.pending
+}
 
 // ParseChallenge reads a pi402 bundle offer JSON and quotes it in sats.
 // The underlying payment is L402; the bundle terms ride on the quote.
@@ -93,24 +104,19 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 		ChallengeRef:   quote.ChallengeHash(raw),
 		MaxPayableSats: inner[0].MaxPayableSats,
 	}
-	pendingStore[q.ChallengeRef] = offer
-	// Keep the inner L402 quote reachable for Execute.
-	innerStore[q.ChallengeRef] = inner[0]
+	if err := a.store().Put(q.ChallengeRef, pending{offer: offer, inner: inner[0]}); err != nil {
+		return nil, err
+	}
 	return []quote.Quote{q}, nil
 }
 
-var innerStore = map[string]quote.Quote{}
-
 // Execute pays the bundle through L402 and records the token allowance.
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	offer, ok := pendingStore[q.ChallengeRef]
+	entry, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("pi402 offer not found, parse first")
 	}
-	inner, ok := innerStore[q.ChallengeRef]
-	if !ok {
-		return adapter.Proof{}, errors.New("pi402 inner l402 quote missing")
-	}
+	offer, inner := entry.offer, entry.inner
 	proof, err := a.L402.Execute(ctx, inner, idempotencyKey)
 	if err != nil {
 		return adapter.Proof{}, fmt.Errorf("pi402 pay bundle: %w", err)
@@ -137,6 +143,9 @@ func (a *Adapter) VerifyProof(q quote.Quote, p adapter.Proof) error {
 // SpendTokens draws down a paid bundle. It fails when the bundle is empty,
 // which is the signal to buy the next bundle.
 func (a *Adapter) SpendTokens(model string, tokens int64) (remaining int64, err error) {
+	if tokens <= 0 {
+		return 0, errors.New("pi402 spend needs positive tokens")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.remaining[model] < tokens {

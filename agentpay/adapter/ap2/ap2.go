@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/novamailinc/bitcoinagents/agentpay/adapter"
@@ -43,19 +44,33 @@ type Challenge struct {
 	RailRaw string  `json:"rail_challenge"`
 }
 
+type pending struct {
+	mandate Mandate
+	inner   quote.Quote
+}
+
 type Adapter struct {
+	pending    *adapter.PendingStore[pending]
 	Underlying adapter.Adapter
 	IssuerKey  ed25519.PublicKey // trusted mandate issuer
 	AgentID    string
-	Now        func() time.Time
+	// AllowUnsignedMandates exists for local development only. Production
+	// adapters must set IssuerKey; unsigned mandates refuse by default.
+	AllowUnsignedMandates bool
+	Now                   func() time.Time
+
+	mu    sync.Mutex
+	spent map[string]int64 // mandate id to cumulative sats settled
+}
+
+func (a *Adapter) store() *adapter.PendingStore[pending] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[pending](0, 0, a.Now)
+	}
+	return a.pending
 }
 
 func (a *Adapter) Rail() string { return "ap2" }
-
-var pendingStore = map[string]struct {
-	mandate Mandate
-	inner   quote.Quote
-}{}
 
 // ParseChallenge verifies the mandate signature and scope, quotes through
 // the underlying rail, and refuses any quote the mandate does not cover.
@@ -83,10 +98,9 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 		outer.Rail = "ap2"
 		outer.Scheme = "mandate+" + q.Rail
 		outer.ChallengeRef = quote.ChallengeHash(raw)
-		pendingStore[outer.ChallengeRef] = struct {
-			mandate Mandate
-			inner   quote.Quote
-		}{ch.Mandate, q}
+		if err := a.store().Put(outer.ChallengeRef, pending{mandate: ch.Mandate, inner: q}); err != nil {
+			return nil, err
+		}
 		quotes = append(quotes, outer)
 	}
 	return quotes, nil
@@ -103,8 +117,14 @@ func (a *Adapter) verifyMandate(m Mandate) error {
 	if a.AgentID != "" && m.AgentID != a.AgentID {
 		return fmt.Errorf("ap2 mandate issued to %s, not this agent", m.AgentID)
 	}
-	if !m.ExpiresAt.IsZero() && now().After(m.ExpiresAt) {
+	if m.ExpiresAt.IsZero() {
+		return errors.New("ap2 mandate needs an expiry")
+	}
+	if now().After(m.ExpiresAt) {
 		return errors.New("ap2 mandate expired")
+	}
+	if len(a.IssuerKey) != ed25519.PublicKeySize && !a.AllowUnsignedMandates {
+		return errors.New("ap2 adapter needs a trusted issuer key")
 	}
 	if len(a.IssuerKey) == ed25519.PublicKeySize {
 		sig, err := hex.DecodeString(m.SignatureHex)
@@ -140,19 +160,29 @@ func mandateCovers(m Mandate, q quote.Quote, resource quote.Resource) error {
 // Execute rechecks the mandate against the final quote including protocol
 // fee, then pays through the underlying rail.
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	p, ok := pendingStore[q.ChallengeRef]
+	p, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("ap2 challenge not found, parse first")
 	}
 	if err := a.verifyMandate(p.mandate); err != nil {
 		return adapter.Proof{}, err
 	}
-	if q.TrueTotalSats() > p.mandate.MaxTotalSats {
-		return adapter.Proof{}, fmt.Errorf("ap2 mandate ceiling %d below final true total %d",
-			p.mandate.MaxTotalSats, q.TrueTotalSats())
+	a.mu.Lock()
+	if a.spent == nil {
+		a.spent = map[string]int64{}
 	}
+	if a.spent[p.mandate.ID]+q.TrueTotalSats() > p.mandate.MaxTotalSats {
+		a.mu.Unlock()
+		return adapter.Proof{}, fmt.Errorf("ap2 mandate ceiling %d below cumulative true total %d",
+			p.mandate.MaxTotalSats, a.spent[p.mandate.ID]+q.TrueTotalSats())
+	}
+	a.spent[p.mandate.ID] += q.TrueTotalSats()
+	a.mu.Unlock()
 	proof, err := a.Underlying.Execute(ctx, p.inner, idempotencyKey)
 	if err != nil {
+		a.mu.Lock()
+		a.spent[p.mandate.ID] -= q.TrueTotalSats()
+		a.mu.Unlock()
 		return adapter.Proof{}, fmt.Errorf("ap2 underlying pay: %w", err)
 	}
 	proof.Rail = "ap2"

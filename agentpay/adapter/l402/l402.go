@@ -33,6 +33,7 @@ type Payer interface {
 }
 
 type Adapter struct {
+	pending       *adapter.PendingStore[pending]
 	Decode        Decoder
 	Pay           Payer
 	Network       string // bitcoin, signet, regtest
@@ -89,7 +90,9 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 	// Stash the credential material reference in the challenge hash binding.
 	// Raw macaroon and invoice travel through Execute via the vault in
 	// production; here the adapter keeps them keyed by challenge hash.
-	a.store(q.ChallengeRef, m[1], m[2], info)
+	if err := a.store().Put(q.ChallengeRef, pending{macaroon: m[1], invoice: m[2], info: info}); err != nil {
+		return nil, err
+	}
 	return []quote.Quote{q}, nil
 }
 
@@ -99,15 +102,16 @@ type pending struct {
 	info     InvoiceInfo
 }
 
-var pendingStore = map[string]pending{}
-
-func (a *Adapter) store(ref, macaroon, invoice string, info InvoiceInfo) {
-	pendingStore[ref] = pending{macaroon: macaroon, invoice: invoice, info: info}
+func (a *Adapter) store() *adapter.PendingStore[pending] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[pending](0, 0, a.Now)
+	}
+	return a.pending
 }
 
 // Execute pays the invoice and builds the L402 authorization credential.
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	p, ok := pendingStore[q.ChallengeRef]
+	p, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("l402 challenge not found, parse first")
 	}
@@ -118,7 +122,7 @@ func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey str
 	if err != nil {
 		return adapter.Proof{}, fmt.Errorf("pay invoice: %w", err)
 	}
-	if err := checkPreimage(preimage, p.info.PaymentHash); err != nil {
+	if err := CheckPreimage(preimage, p.info.PaymentHash); err != nil {
 		return adapter.Proof{}, err
 	}
 	return adapter.Proof{
@@ -138,9 +142,9 @@ func (a *Adapter) VerifyProof(q quote.Quote, p adapter.Proof) error {
 	return nil
 }
 
-// checkPreimage verifies sha256(preimage) equals the payment hash.
+// CheckPreimage verifies sha256(preimage) equals the payment hash.
 // Preimage and hash are hex. This is the Lightning payment proof itself.
-func checkPreimage(preimageHex, paymentHashHex string) error {
+func CheckPreimage(preimageHex, paymentHashHex string) error {
 	raw, err := hex.DecodeString(strings.TrimSpace(preimageHex))
 	if err != nil || len(raw) != 32 {
 		return errors.New("preimage is not 32 byte hex")

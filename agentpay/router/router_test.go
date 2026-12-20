@@ -93,3 +93,79 @@ func TestFeeScheduleCapAndSplit(t *testing.T) {
 		t.Fatalf("split lost sats: %d %d", treasury, operator)
 	}
 }
+
+type countingAdapter struct {
+	fakeAdapter
+	calls   int
+	routing int64
+}
+
+func (c *countingAdapter) Execute(ctx context.Context, q quote.Quote, key string) (adapter.Proof, error) {
+	c.calls++
+	return adapter.Proof{Rail: "fake", PaymentRef: "ref", ProofHash: "hash",
+		PaidSats: q.PriceSats, RoutingFeeSats: c.routing, AuthHeader: "credential"}, nil
+}
+
+func TestReplayQuotePaysOnce(t *testing.T) {
+	r, engine, _ := newRouter(100000)
+	counter := &countingAdapter{fakeAdapter: fakeAdapter{price: 1000}}
+	r.Adapters = []adapter.Adapter{counter}
+	resource := quote.Resource{Merchant: "m", URL: "https://example.com/paid"}
+	quotes, err := r.QuoteAll("challenge", resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := r.PayQuote(context.Background(), quotes[0], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.PayQuote(context.Background(), quotes[0], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.calls != 1 || first.ID != second.ID || engine.Spent("global") != 1010 {
+		t.Fatalf("calls %d ids %s %s spent %d", counter.calls, first.ID, second.ID, engine.Spent("global"))
+	}
+}
+
+func TestFeeMismatchRefused(t *testing.T) {
+	r, _, _ := newRouter(100000)
+	quotes, err := r.QuoteAll("challenge", quote.Resource{Merchant: "m", URL: "https://example.com/paid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotes[0].ProtocolFeeSats = 0
+	if _, err := r.PayQuote(context.Background(), quotes[0], nil); err == nil {
+		t.Fatal("expected fee mismatch refusal")
+	}
+}
+
+func TestDeliveryFailureStillAccruesAndSettles(t *testing.T) {
+	r, engine, ledger := newRouter(100000)
+	receipt, err := r.Pay(context.Background(), "challenge",
+		quote.Resource{Merchant: "m", URL: "https://example.com/paid"},
+		func(ctx context.Context, auth string) ([]byte, error) { return nil, errors.New("merchant down") })
+	if err == nil {
+		t.Fatal("expected delivery error")
+	}
+	if receipt.DeliveryStatus != "failed" || receipt.TreasurySats != 5 || engine.Spent("global") != 1010 {
+		t.Fatalf("receipt %+v spent %d", receipt, engine.Spent("global"))
+	}
+	if _, _, count := ledger.Pending(); count != 1 {
+		t.Fatalf("fee entries %d, want 1", count)
+	}
+}
+
+func TestAboveApprovalSettlesReservationForReconciliation(t *testing.T) {
+	r, engine, _ := newRouter(100000)
+	counter := &countingAdapter{fakeAdapter: fakeAdapter{price: 1000}, routing: 500}
+	r.Adapters = []adapter.Adapter{counter}
+	receipt, err := r.Pay(context.Background(), "challenge",
+		quote.Resource{Merchant: "m", URL: "https://example.com/paid"}, nil)
+	if err == nil {
+		t.Fatal("expected above approval error")
+	}
+	if receipt.DeliveryStatus != "reconciliation_required" || engine.Spent("global") != 1010 {
+		t.Fatalf("status %s spent %d", receipt.DeliveryStatus, engine.Spent("global"))
+	}
+}

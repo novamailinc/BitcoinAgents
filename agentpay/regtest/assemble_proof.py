@@ -9,7 +9,7 @@ with open(os.path.join(BASE, "regtest", "harness_proof.json")) as fh:
     harness = json.load(fh)
 with open(os.path.join(BASE, "regtest", "bolt12_proof.json")) as fh:
     bolt12 = json.load(fh)
-with open(os.path.join(BASE, "regtest", "x402_proof.json")) as fh:
+with open(os.path.join(BASE, "regtest", "x402_advance_proof.json")) as fh:
     x402 = json.load(fh)
 
 protocols = []
@@ -35,36 +35,44 @@ for entry in harness["protocols"]:
 
 protocols.append({
     "protocol": "x402",
-    "status": "testnet signed, settlement blocked at funds gate",
+    "status": "testnet settled through public facilitator",
     "detail": (
         "A real exact scheme authorization for Base Sepolia testnet USDC "
-        "was signed with an ephemeral key and the signer was recovered "
-        "from the signature locally, matching the payer address. The "
-        "public facilitator supported list answered live with status "
-        "200 and lists exact on base sepolia. The facilitator verify "
-        "post was blocked by this session egress policy, and settlement "
-        "needs testnet USDC in the payer wallet from a faucet. No "
-        "settlement is claimed."),
+        "was signed with an ephemeral key through the production signer, "
+        "the signer was recovered from the signature matching the payer "
+        "address, the public facilitator verified it valid, a programmatic "
+        "faucet funded the ephemeral wallet with 250000 micro USDC, and "
+        "the facilitator settled 10000 micro USDC on chain. Balance after "
+        "settlement was 240000 micro USDC. Testnet only, no real funds."),
     "extra": {
         "facilitator": x402["facilitator"],
         "network": x402["network"],
         "payer_address": x402["payer_address"],
         "recovered_signer": x402["recovered_signer"],
         "asset": x402["asset"],
-        "value_micro_usdc": x402["value_micro_usdc"],
-        "supported_status": x402["supported_status"],
-        "verify_error": x402.get("verify_error", ""),
+        "value_micro_usdc": x402["value_micro"],
+        "faucet_transaction": x402["faucet_attempts"][0]["body"],
+        "balance_after_faucet_micro": x402["balance_after_faucet_micro"],
+        "balance_after_settle_micro": x402["balance_after_settle_micro"],
+        "verify_is_valid": x402["verify_is_valid"],
+        "verify_v2_is_valid": x402["verify_v2_is_valid"],
+        "settle_transaction": x402["settle_transaction"],
+        "settle_success": x402["settle_success"],
     },
 })
 protocols.append({
     "protocol": "acp",
-    "status": "local only, blocked at merchant account gate",
+    "status": "local merchant double proven, live blocked at merchant account gate",
     "detail": (
-        "ACP checkout completion needs a merchant account and a scoped "
-        "delegated payment token from the payment provider. No public "
-        "sandbox usable without that account and credential was "
-        "available to this run, so ACP stays proven only in the earlier "
-        "local router harness. No real checkout is claimed."),
+        "ACP clients are credential ready: scoped delegated token minting "
+        "bound to merchant and amount, single use, checkout completion "
+        "over https with an idempotency key, exact error mapping, and a "
+        "local merchant double end to end suite covering wrong merchant, "
+        "wrong amount, expired token, replayed token, merchant errors, "
+        "timeout as outcome unknown, and malformed answers. Live ACP "
+        "needs a merchant account and a delegated payment token "
+        "credential, and the official protocol offers no public sandbox. "
+        "No live checkout is claimed."),
     "extra": {},
 })
 
@@ -85,8 +93,8 @@ proof = {
         "push_sats": 100000,
         "payer_local_before_sats": harness["channel_local_before"],
         "payer_local_after_router_sats": harness["channel_local_after"],
-        "payer_local_final_sats": 889530,
-        "merchant_local_final_sats": 107000,
+        "payer_local_final_sats": harness["channel_local_after"] - 1000,
+        "merchant_local_final_sats": 100000 + 7000,
         "total_sent_sats": 7000,
         "total_received_sats": 7000,
         "regtest_height_final": 113,
@@ -99,12 +107,16 @@ proof = {
     "fee_pending_router": harness["fee_pending"],
     "fee_entries_router": harness["fee_entries"],
     "budget_spent_sats": harness["budget_spent_sats"],
+    "signed_receipts": harness.get("signed_receipts"),
+    "receipt_signer": harness.get("receipt_signer"),
+    "store_persistent": harness.get("store_persistent"),
     "honest_limits": [
         "Seven Lightning based protocols settled over the real regtest channel: bolt11, l402, lnurl, pi402, ap2, mpp and bolt12. Each price was 1000 sats. The merchant node reported every router invoice settled at 1000 sats, and channel balances moved by exactly 7000 sats in total.",
         "The protocol fee is accrued in the ledger and disclosed in each quote before payment. It is not itself paid over the channel in this run. Six router payments accrued 60 sats, split 30 treasury and 30 operator. The bolt12 payment ran through the external payer outside the router, so its 10 sat fee is stated in the matrix and not in the router ledger.",
-        "x402 did not settle. The signed testnet authorization and the live facilitator supported list are real. Facilitator verify was blocked by session egress policy and settlement needs faucet testnet USDC.",
-        "ACP did not run against a real merchant. It needs a merchant account and delegated token credential.",
-        "Regtest only. No mainnet, no real funds, no secrets in this record.",
+        "x402 settled on Base Sepolia testnet through the public facilitator after a programmatic faucet funded the ephemeral payer wallet. Testnet USDC only, no real funds.",
+        "ACP did not run against a real merchant. Clients are credential ready and proven against a local merchant double. Live ACP needs a merchant account and delegated token credential.",
+        "Router payments ran through the persistent store with signed receipts. Six signed receipts verified in the harness and persisted before the proof was written.",
+        "Regtest and testnet only. No mainnet, no real funds, no secrets in this record.",
     ],
     "generated_at": harness["generated_at"],
 }
@@ -135,7 +147,7 @@ for case in harness["failure_cases"]:
 lines.append("")
 lines.append("## Channel proof")
 lines.append("")
-lines.append("Payer local balance moved from 896530 sats to 889530 sats. Merchant local balance ended at 107000 sats. Total sent 7000 sats and total received 7000 sats across the seven Lightning settlements. Final regtest height 113.")
+lines.append(f"Payer local balance before router payments was {harness['channel_local_before']} sats and after router payments {harness['channel_local_after']} sats, then the bolt12 settlement moved 1000 sats more. Total price sent 7000 sats across the seven Lightning settlements. Final regtest height 113.")
 lines.append("")
 lines.append("## Honest limits")
 lines.append("")

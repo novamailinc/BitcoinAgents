@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,7 +38,10 @@ type HTTPFetcher struct{ Client *http.Client }
 func (f HTTPFetcher) Get(ctx context.Context, url string) ([]byte, error) {
 	client := f.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	if err := CheckFetchURL(url); err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -55,6 +59,7 @@ func (f HTTPFetcher) Get(ctx context.Context, url string) ([]byte, error) {
 }
 
 type Adapter struct {
+	pending       *adapter.PendingStore[pending]
 	Fetch         Fetcher
 	DecodeInvoice l402.Decoder
 	PayInvoice    l402.Payer
@@ -72,7 +77,30 @@ type pending struct {
 	amount   int64
 }
 
-var pendingStore = map[string]pending{}
+func (a *Adapter) store() *adapter.PendingStore[pending] {
+	if a.pending == nil {
+		a.pending = adapter.NewPendingStore[pending](0, 0, a.Now)
+	}
+	return a.pending
+}
+
+// CheckFetchURL refuses plain http and credential bearing URLs. Loopback
+// http stays allowed for local test merchants only.
+func CheckFetchURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("lnurl url invalid")
+	}
+	if u.User != nil {
+		return errors.New("lnurl url must not carry credentials")
+	}
+	host := u.Hostname()
+	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if u.Scheme != "https" && !(loopback && u.Scheme == "http") {
+		return errors.New("lnurl url must be https")
+	}
+	return nil
+}
 
 // ParseChallenge accepts a Lightning address (name@domain), an lnurlp://
 // URL, or a raw payRequest JSON body.
@@ -108,11 +136,17 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 	if pr.Tag != "payRequest" || pr.Callback == "" {
 		return nil, errors.New("lnurl response is not a payRequest")
 	}
+	if err := CheckFetchURL(pr.Callback); err != nil {
+		return nil, err
+	}
+	if pr.MinSendable <= 0 || pr.MaxSendable < pr.MinSendable {
+		return nil, errors.New("lnurl sendable range invalid")
+	}
 	amount := a.AmountSats
 	if amount <= 0 {
 		amount = pr.MinSendable / 1000
 	}
-	if amount*1000 < pr.MinSendable || amount*1000 > pr.MaxSendable {
+	if amount > (1<<62)/1000 || amount*1000 < pr.MinSendable || amount*1000 > pr.MaxSendable {
 		return nil, fmt.Errorf("amount %d sats outside merchant range %d to %d msat",
 			amount, pr.MinSendable, pr.MaxSendable)
 	}
@@ -128,7 +162,9 @@ func (a *Adapter) ParseChallenge(raw string, resource quote.Resource) ([]quote.Q
 		PayTo: pr.Callback, ChallengeRef: quote.ChallengeHash(raw),
 		MaxPayableSats: amount + routing + amount/10 + 1000,
 	}
-	pendingStore[q.ChallengeRef] = pending{callback: pr.Callback, amount: amount}
+	if err := a.store().Put(q.ChallengeRef, pending{callback: pr.Callback, amount: amount}); err != nil {
+		return nil, err
+	}
 	return []quote.Quote{q}, nil
 }
 
@@ -142,7 +178,7 @@ func (a *Adapter) fetch(url string) ([]byte, error) {
 // Execute requests the invoice from the callback, verifies its amount
 // equals the quote, then pays it. A swapped amount is refused.
 func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey string) (adapter.Proof, error) {
-	p, ok := pendingStore[q.ChallengeRef]
+	p, ok := a.store().Take(q.ChallengeRef)
 	if !ok {
 		return adapter.Proof{}, errors.New("lnurl challenge not found, parse first")
 	}
@@ -179,6 +215,9 @@ func (a *Adapter) Execute(ctx context.Context, q quote.Quote, idempotencyKey str
 	preimage, routingFee, err := a.PayInvoice.PayInvoice(ctx, cb.PR, q.MaxPayableSats)
 	if err != nil {
 		return adapter.Proof{}, fmt.Errorf("pay lnurl invoice: %w", err)
+	}
+	if err := l402.CheckPreimage(preimage, info.PaymentHash); err != nil {
+		return adapter.Proof{}, err
 	}
 	return adapter.Proof{
 		Rail: "lnurl", PaymentRef: info.PaymentHash,
