@@ -71,6 +71,14 @@ def create_order(token, request_id, opener=request_json):
             "description": "Bitcoin Agents ACP sandbox proof, test money only",
             "amount": {"currency_code": CURRENCY, "value": TOTAL},
         }],
+        "application_context": {
+            "brand_name": "Bitcoin Agents",
+            "landing_page": "LOGIN",
+            "user_action": "PAY_NOW",
+            "shipping_preference": "NO_SHIPPING",
+            "return_url": "https://domains.vodrond.space/manage",
+            "cancel_url": "https://domains.vodrond.space/manage",
+        },
     }
     status, body = opener(
         "POST",

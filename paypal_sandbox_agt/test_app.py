@@ -18,6 +18,8 @@ def fake_opener(method, url, headers, body):
         payload = json.loads(body)
         assert payload["intent"] == "CAPTURE"
         assert payload["purchase_units"][0]["amount"] == {"currency_code": "USD", "value": "10.00"}
+        assert payload["application_context"]["shipping_preference"] == "NO_SHIPPING"
+        assert payload["application_context"]["user_action"] == "PAY_NOW"
         assert headers["PayPal-Request-Id"]
         return 201, {
             "id": "ORDER123",
